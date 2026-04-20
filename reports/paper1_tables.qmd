@@ -1,0 +1,110 @@
+---
+title: "Paper 1 — headline tables and figures"
+subtitle: "Sequential Bayesian AIPW with Commensurate Priors under near-positivity"
+format:
+  html:
+    toc: true
+  pdf:
+    toc: false
+execute:
+  warning: false
+  message: false
+  echo: false
+---
+
+```{r setup}
+library(data.table)
+library(arrow)
+library(ggplot2)
+library(kableExtra)
+
+res <- as.data.table(arrow::read_parquet("../store/results.parquet"))
+res <- res[status == "ok"]
+```
+
+# Scope
+
+This report reads from `store/results.parquet` — the output of the `targets`
+pipeline. It runs no simulations. If a number in a table looks wrong, rerun the
+upstream scenario (`tar_invalidate(one_result); tar_make()`) rather than
+editing anything here.
+
+Filters:
+
+- `scenario_id == "S06_near_positivity"` for the headline tables.
+- `scenario_id == "S02_misspecification"` for the robustness appendix.
+
+# Headline table — coverage and integrated bias at K=15
+
+```{r headline_table}
+headline <- res[
+  scenario_id == "S06_near_positivity" &
+  metric %in% c("coverage_Y", "bias_Y", "int_score_Y", "width_Y") &
+  treatment %in% c("AlwaysTreat", "NeverTreat") &
+  horizon == 15
+]
+
+summary_tbl <- headline[, .(
+  mean_val   = mean(value, na.rm = TRUE),
+  se_val     = sd(value, na.rm = TRUE) / sqrt(.N),
+  n          = .N
+), by = .(estimator, treatment, metric)]
+
+summary_tbl[, display := sprintf("%.3f (%.3f)", mean_val, se_val)]
+
+tbl_wide <- dcast(summary_tbl,
+                  estimator + treatment ~ metric,
+                  value.var = "display")
+
+tbl_wide %>%
+  kable(caption = "Paper 1 Table 3: performance at K=15 under near-positivity.") %>%
+  kable_styling()
+```
+
+# Coverage by horizon
+
+```{r coverage_plot, fig.width = 8, fig.height = 5}
+cov_by_h <- res[
+  scenario_id == "S06_near_positivity" &
+  metric == "coverage_Y" &
+  treatment %in% c("AlwaysTreat", "NeverTreat"),
+  .(coverage = mean(value, na.rm = TRUE),
+    se       = sd(value, na.rm = TRUE) / sqrt(.N)),
+  by = .(estimator, treatment, horizon)
+]
+
+ggplot(cov_by_h,
+       aes(x = horizon, y = coverage, colour = estimator)) +
+  geom_hline(yintercept = 0.95, linetype = "dashed", colour = "grey40") +
+  geom_errorbar(aes(ymin = coverage - 1.96 * se,
+                    ymax = coverage + 1.96 * se),
+                width = 0.2) +
+  geom_line() + geom_point() +
+  facet_wrap(~ treatment) +
+  scale_y_continuous(limits = c(0.5, 1.0),
+                     labels = scales::percent_format()) +
+  labs(y = "Empirical 95% CrI coverage",
+       x = "Horizon (discrete time steps)",
+       caption = "Horizontal dashed line = nominal 0.95.") +
+  theme_minimal()
+```
+
+# Misspecification robustness (appendix)
+
+```{r misspec_table}
+ms <- res[
+  scenario_id == "S02_misspecification" &
+  metric == "coverage_Y" &
+  treatment %in% c("AlwaysTreat", "NeverTreat") &
+  horizon == 30
+]
+
+ms_tbl <- ms[, .(
+  coverage = mean(value, na.rm = TRUE)
+), by = .(estimator, dgp_name, treatment)]
+
+dcast(ms_tbl, estimator + treatment ~ dgp_name, value.var = "coverage") %>%
+  kable(caption = "Appendix: 95% CrI coverage at horizon=30 by misspecification level.",
+        digits = 3) %>%
+  kable_styling()
+```
